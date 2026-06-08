@@ -1,0 +1,58 @@
+"""Isonome Demo configuration models."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class ReflexConfig(BaseModel):
+    frequency_hz: float = 100.0
+    max_latency_ms: float = 10.0
+    control_freq_hz: float = 100.0
+    policy_freq_hz: float = 1.0
+
+
+class JEPAConfig(BaseModel):
+    frequency_hz: float = 10.0
+    backend: str = "openvla"
+    model_id: str | None = None
+
+
+class CortexConfig(BaseModel):
+    frequency_hz: float = 0.5
+
+
+class SomaConfig(BaseModel):
+    urdf_path: str = ""
+    kernel_path: str | None = None
+
+
+class PlasticityConfig(BaseModel):
+    kernel_dir: str = "~/.isonome/kernels"
+
+
+class SafetyConfig(BaseModel):
+    permit_boot_adaptation: bool = False
+    error_window_s: float = 300.0
+    error_repeat_threshold: int = 3
+    sim_validation_ticks: int = 100
+
+
+class SimConfig(BaseModel):
+    engine: Literal["pybullet", "mock"] = "mock"
+    timestep: float = 1.0 / 240.0
+    gravity: tuple[float, float, float] = (0.0, 0.0, -9.81)
+    gui: bool = False
+
+
+class AppConfig(BaseModel):
+    agent_name: str = "isonome_agent"
+    reflex: ReflexConfig = Field(default_factory=ReflexConfig)
+    jepa: JEPAConfig = Field(default_factory=JEPAConfig)
+    cortex: CortexConfig = Field(default_factory=CortexConfig)
+    soma: SomaConfig = Field(default_factory=SomaConfig)
+    plasticity: PlasticityConfig = Field(default_factory=PlasticityConfig)
+    safety: SafetyConfig = Field(default_factory=SafetyConfig)
+    sim: SimConfig = Field(default_factory=SimConfig)
