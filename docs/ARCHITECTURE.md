@@ -1,192 +1,175 @@
 # Isonome Architecture
 
-> High-level system architecture for investors and technical collaborators.
+## Overview
 
----
+Isonome is a runtime for embodied AI. It uses a frozen VLA model as a generalist brain and provides a learned nervous system that adapts the brain to any robot body.
 
-## 1. Philosophy
+The architecture solves three problems with monolithic VLA models:
 
-Current robot foundation models are **monolithic**: one network controls all joints. This creates three fundamental problems:
+1. **Body bias**: a VLA trained on one morphology does not work on another
+2. **Black-box coordination**: multi-task behavior is not debuggable
+3. **Sim-to-real gap**: one-shot deployment gives unpredictable results
 
-1. **Body bias** — VLAs trained on humanoid data fail on non-humanoid morphologies
-2. **Black-box coordination** — Multi-task behavior emerges implicitly from weights, making it un-debuggable
-3. **Sim-to-real gap** — One-shot deployment without calibration yields unpredictable results
-
-Isonome solves these by treating:
-- **The VLA as a frozen generalist brain** (replaceable, not fine-tuned)
-- **The body as a composable kinematic chain** (automatically partitioned)
-- **Coordination as explicit rules** (FSM with events/guards, not learned sync)
-- **Simulation as the production calibration layer** (not just testing)
-
----
-
-## 2. The Four Chambers
-
-Isonome's runtime is organized into four hierarchical layers ("Chambers") inspired by biological nervous system organization:
+## The four chambers
 
 ### Chamber 1: Deliberative (LLM Orchestrator) — ~1 Hz
 
-**Input:** Natural language task + URDF + optional scene description  
-**Output:** Task Manifest (YAML)
+**Input**: natural language task, URDF, optional scene description
+**Output**: task manifest (YAML)
 
-The LLM decomposes strategic intent into logical agents (e.g., "arm", "gripper", "base") without assigning specific joints. It generates safety constraints, success criteria, and coordination rules.
-
-**Key constraint:** The LLM never assigns physical joints — only logical agent names. Joint binding happens in Chamber 2.
+The LLM decomposes the task into logical agents. It does not assign physical joints. It generates safety constraints, success criteria, and coordination rules.
 
 ### Chamber 2: Tactical (Morphology Analyzer) — Batch
 
-**Input:** URDF + Task Manifest  
-**Output:** Agent Partition + Topology Hash
+**Input**: URDF, task manifest
+**Output**: agent partition, topology hash
 
-Parses URDF into a directed kinematic tree, traces root-to-end-effector paths, and clusters joints into candidate chains. Binds logical agents from the manifest to physical chains.
+This chamber parses the URDF into a kinematic tree. It traces root-to-end-effector paths and clusters joints into chains. It binds logical agents to physical chains.
 
-Generates a **32-dimensional topology vector** and SHA256 hash for cache indexing.
+It generates a 32-dimensional topology vector and a SHA256 hash for cache indexing.
 
 ### Chamber 3: Operational (Coordination Engine) — 200 Hz
 
-**Input:** Agent Partition + Manifest coordination block  
-**Output:** Merged whole-robot action vector
+**Input**: agent partition, manifest coordination block
+**Output**: merged whole-robot action vector
 
-Converts manifest coordination rules into a deterministic finite state machine (FSM). At runtime:
+This chamber converts coordination rules into a deterministic finite state machine (FSM). At runtime it:
+
 - Evaluates guard conditions against shared world state
 - Triggers phase transitions
 - Merges partial action vectors from parallel VLA agents
 
-**Merge strategies for shared joints:** Priority, Weighted Average, Nullspace Projection.
+Merge strategies include priority, weighted average, and nullspace projection.
 
 ### Chamber 4: Reactive (Reflex Layer) — 1 kHz
 
-**Input:** Merged action vector  
-**Output:** Safe motor commands
+**Input**: merged action vector
+**Output**: safe motor commands
 
-Runs on a dedicated CPU thread with zero GPU dependency:
+This chamber runs on a dedicated CPU thread. It has no GPU dependency. It performs:
+
 - Joint limit clamping
 - Velocity limit enforcement
-- Emergency stance (IMU tilt > 15° or COM outside support polygon)
-- Collision reflex (unexpected force spike)
+- Emergency stance (triggered by IMU tilt or COM outside support polygon)
+- Collision reflex (triggered by unexpected force)
 - E-stop relay
 
 All overrides are logged with timestamp, trigger condition, and action taken.
 
----
+## Calibration pipeline
 
-## 3. Data Plane: Simulation Software
+The simulation layer is the production calibration pipeline. It generates certified policy packages.
 
-The simulation layer is where calibration happens. It is **not** a test environment — it is the production pipeline that generates certified policy packages.
-
-### Step 1: Parallel Isolated Calibration
+### Step 1: Parallel isolated calibration
 
 For each agent:
-1. Strip URDF to agent-assigned joints only
+
+1. Strip the URDF to the agent joints only
 2. Spawn 256 parallel Isaac Lab environments
 3. Apply domain randomization (mass, friction, damping, lighting, camera noise)
-4. Optimize affine action transform `a_calibrated = W · a_vla + b` via CMA-ES
+4. Optimize the affine action transform with CMA-ES
 5. Require >95% isolated success rate before composition
 
-### Step 2: Composition Validation
+### Step 2: Composition validation
 
-Run full-body simulation with all agents, coordinator, and reflex layer active:
+Run full-body simulation with all agents, coordinator, and reflex layer:
+
 - 1000 randomized episodes
-- Failure mode attribution: agent, guard, merge conflict, reflex, physics
+- Attribute each failure to agent, guard, merge conflict, reflex, or physics
 - Require >99% composition success rate before certification
 
-### Step 3: Auto-Adjustment
+### Step 3: Auto-adjustment
 
 If composition fails:
-- Analyze failure patterns
-- Adjust guard thresholds, merge strategy, reflex gains, or prompt tuning
-- Max 5 iterations
-- >80% of failures resolve within 3 iterations
+
+1. Analyze failure patterns
+2. Adjust guard thresholds, merge strategy, reflex gains, or prompt tuning
+3. Maximum 5 iterations
+4. >80% of failures resolve within 3 iterations
 
 ### Step 4: Export
 
-Certified Policy Package (.zip) containing:
+The certified policy package (.zip) contains:
+
 - Task manifest
 - Per-agent policies
-- Coordinator config
+- Coordinator configuration
 - Reflex gains
-- Sim metrics
+- Simulation metrics
 - Certification video
 - Deployment launcher
 
----
+## Runtime: edge execution
 
-## 4. Runtime: Edge Execution
+### VLA runtime
 
-### VLA Runtime
-
-- Load single frozen VLA into GPU memory once
+- Load a single frozen VLA into GPU memory once
 - Spawn N inference contexts (one per agent) with separate prompts and masks
 - Route sensor data to per-agent observation ring buffers (size 10)
-- Maintain lock-free Shared World State dict at 200 Hz
-- If inference exceeds tick period: emit previous action + log deadline miss
-- Hot-swap single agent policy without restart
-- Graceful degradation: crashed agent holds position
+- Maintain lock-free shared world state at 200 Hz
+- If inference exceeds the tick period: emit previous action and log deadline miss
+- Hot-swap a single agent policy without restart
+- Graceful degradation: a crashed agent holds position
 
-### ROS2 Integration
+### ROS2 integration
 
 ```bash
 ros2 launch isonome_runtime policy.launch.py package:=policy_package.zip
 ```
 
-**Topics:**
+**Topics**:
+
 - `/isonome/agents/{agent_id}/partial_action` (debug)
 - `/isonome/coordinator/full_action` (pre-reflex)
 - `/isonome/reflex/safe_action` (final hardware command)
 - `/isonome/fsm/phase` (current state)
 
----
+## Topology vector
 
-## 5. Topology Vector (32-Dimensional)
+A 32-dimensional vector enables cache lookup and interpolation between morphologies.
 
-The topology vector enables cache lookup and interpolation between similar morphologies.
+| DIM | Feature | Normalization |
+|-----|---------|---------------|
+| 0-2 | Base type (fixed, diff-drive, holonomic, legged) | One-hot |
+| 3-5 | Max DOF per arm | /20 |
+| 6-8 | Max DOF per leg | /20 |
+| 9-11 | End-effector type | One-hot |
+| 12-14 | Link length ratios (arm) | Log scale |
+| 15-17 | Mass ratios (arm vs torso) | /10 |
+| 18-20 | Max torque ratios | /100 |
+| 21-23 | Workspace volume (approx) | Log scale |
+| 24-26 | Joint damping mean | /1.0 |
+| 27-29 | Friction coefficients mean | /1.0 |
+| 30 | Presence of head or gaze joints | Binary |
+| 31 | Presence of force sensors | Binary |
 
-| Dim   | Feature                                       | Normalization |
-| ----- | --------------------------------------------- | ------------- |
-| 0-2   | Base type (fixed/diff-drive/holonomic/legged) | One-hot       |
-| 3-5   | Max DOF per arm                               | /20           |
-| 6-8   | Max DOF per leg                               | /20           |
-| 9-11  | End-effector type                             | One-hot       |
-| 12-14 | Link length ratios (arm)                      | Log scale     |
-| 15-17 | Mass ratios (arm vs torso)                    | /10           |
-| 18-20 | Max torque ratios                             | /100          |
-| 21-23 | Workspace volume (approx)                     | Log scale     |
-| 24-26 | Joint damping mean                            | /1.0          |
-| 27-29 | Friction coefficients mean                    | /1.0          |
-| 30    | Presence of head/gaze joints                  | Binary        |
-| 31    | Presence of force sensors                     | Binary        |
+Cache key: `SHA256(topology_hash + task_type + vla_model_version)`
 
-Cache key = `SHA256(topology_hash + task_type + vla_model_version)`
-
----
-
-## 6. Safety Architecture
+## Safety architecture
 
 ```
-┌─────────────────────────────────────────┐
-│  Emergency Stop (hardware + software)   │
-├─────────────────────────────────────────┤
-│  Reflex Layer (1 kHz, CPU-only)         │
-│  ├── Joint limit clamping               │
-│  ├── Velocity limits                    │
-│  ├── Emergency stance                   │
-│  └── Collision reflex                   │
-├─────────────────────────────────────────┤
-│  Coordination Engine (200 Hz)           │
-│  ├── Deadlock detection (compile time)  │
-│  ├── Guard evaluation                   │
-│  └── Action merge conflict resolution   │
-├─────────────────────────────────────────┤
-│  VLA Runtime (50-100 Hz)                │
-│  ├── Inference timeout handling         │
-│  ├── Graceful degradation               │
-│  └── Deadline miss logging              │
-└─────────────────────────────────────────┘
++---------------------------------------------------+
+|  Emergency stop (hardware + software)             |
++---------------------------------------------------+
+|  Reflex layer (1 kHz, CPU-only)                   |
+|  - Joint limit clamping                           |
+|  - Velocity limits                                |
+|  - Emergency stance                               |
+|  - Collision reflex                               |
++---------------------------------------------------+
+|  Coordination engine (200 Hz)                     |
+|  - Deadlock detection (compile time)              |
+|  - Guard evaluation                               |
+|  - Action merge conflict resolution               |
++---------------------------------------------------+
+|  VLA runtime (50-100 Hz)                          |
+|  - Inference timeout handling                     |
+|  - Graceful degradation                           |
+|  - Deadline miss logging                          |
++---------------------------------------------------+
 ```
 
----
-
-## 7. Performance Targets
+## Performance targets
 
 | Metric | Target |
 |--------|--------|
